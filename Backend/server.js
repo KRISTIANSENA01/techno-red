@@ -274,6 +274,14 @@ async function handleLogin(req, res) {
   }
 
   const profile = await getProfileById(data.user.id);
+  if (!profile) {
+    sendJson(res, 503, {
+      success: false,
+      message: 'La autenticación funcionó, pero el backend no pudo leer el perfil de Supabase. Revisa SUPABASE_SERVICE_ROLE_KEY en Backend/.env.'
+    });
+    return;
+  }
+
   const role = normalizeRole(profile?.role);
   const isActive = profile?.is_active !== false;
   const fullName =

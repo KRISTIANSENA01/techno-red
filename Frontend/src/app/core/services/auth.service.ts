@@ -136,6 +136,9 @@ export class AuthService {
     if (error?.status === 401) {
       return 'Correo o contraseña incorrectos. Si acabas de registrarte, confirma tu correo antes de iniciar sesión.';
     }
+    if (error?.status === 503) {
+      return error?.error?.message || 'El backend no pudo leer tu perfil en Supabase. Revisa la clave de servidor.';
+    }
     if (raw.includes('user_already_exists') || raw.includes('user already registered') || raw.includes('email_exists')) {
       return 'No se pudo completar el registro para ese correo. Verifica Authentication → Users en Supabase o consulta los registros de Auth.';
     }

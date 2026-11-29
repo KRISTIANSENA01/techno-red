@@ -17,12 +17,12 @@ export class ForgotPassword {
 
   constructor(private authService: AuthService) {}
 
-  onSubmit() {
+  async onSubmit() {
     this.loading = true;
     this.message = '';
     this.error = '';
 
-    const result = this.authService.forgotPassword(this.email);
+    const result = await this.authService.forgotPassword(this.email);
 
     if (result.success) {
       this.message = result.message;

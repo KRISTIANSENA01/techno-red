@@ -66,7 +66,16 @@ export class Home implements OnInit, OnDestroy {
     private productService: ProductService,
     private cartService: CartService,
     public authService: AuthService
-  ) {}
+  ) {
+    try {
+      if (sessionStorage.getItem('panelAccessDenied') === 'true') {
+        sessionStorage.removeItem('panelAccessDenied');
+        this.homeMessageType = 'error';
+        this.homeMessage = 'No tienes permisos para acceder al panel de control.';
+        setTimeout(() => (this.homeMessage = ''), 4000);
+      }
+    } catch {}
+  }
 
   ngOnInit() {
     this.startAutoSlide();

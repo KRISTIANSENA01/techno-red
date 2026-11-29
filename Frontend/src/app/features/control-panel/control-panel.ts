@@ -72,10 +72,18 @@ export class ControlPanel implements OnInit, OnDestroy {
   ) {}
 
   async ngOnInit() {
+    if (!this.authService.isLoggedIn()) {
+      await this.router.navigate(['/login']);
+      return;
+    }
+
     await this.authService.refreshCurrentUserFromProfile();
 
-    if (this.authService.isLoggedIn() && !this.authService.canAccessPanel()) {
-      this.router.navigate(['/cart']);
+    if (!this.authService.canAccessPanel()) {
+      try {
+        sessionStorage.setItem('panelAccessDenied', 'true');
+      } catch {}
+      await this.router.navigate(['/']);
       return;
     }
 

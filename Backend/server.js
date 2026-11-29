@@ -1,9 +1,16 @@
 const http = require('http');
+require('./lib/supabase-dns');
 const { createClient } = require('@supabase/supabase-js');
 const { config } = require('./config');
 const { sign, verify } = require('./lib/token');
+const { normalizeRole } = require('./src_roles');
 
-const supabase = createClient(config.supabaseUrl, config.supabaseAnonKey);
+const supabaseAuth = createClient(config.supabaseUrl, config.supabaseAnonKey);
+const supabase = createClient(
+  config.supabaseUrl,
+  config.supabaseServiceRoleKey || config.supabaseAnonKey
+);
+const revokedTokens = new Set();
 
 function sendJson(res, status, data) {
   const payload = JSON.stringify(data);
@@ -55,11 +62,27 @@ function splitName(fullName) {
   };
 }
 
-function normalizeRole(role) {
-  const value = String(role || '').trim().toLowerCase();
-  if (value === 'admin') return 'admin';
-  if (value === 'support' || value === 'seller' || value === 'ventas') return 'support';
-  return 'user';
+function spanishAuthError(error, fallback) {
+  const detail = `${error?.code || ''} ${error?.message || ''}`.toLowerCase();
+  if (detail.includes('user_already_exists') || detail.includes('user already registered') || detail.includes('email_exists')) {
+    return 'No se pudo completar el registro para ese correo. Verifica Authentication → Users en Supabase o consulta los registros de Auth.';
+  }
+  if (detail.includes('email_address_not_authorized') || detail.includes('over_email_send_rate_limit') || detail.includes('error sending confirmation email') || detail.includes('confirmation email')) {
+    return 'Supabase no pudo enviar el correo de confirmación. Revisa la configuración de correo e inténtalo de nuevo.';
+  }
+  if (detail.includes('invalid email') || detail.includes('email address') && detail.includes('valid')) {
+    return 'El formato del correo electrónico no es válido.';
+  }
+  if (detail.includes('weak_password') || detail.includes('password should') || detail.includes('password is too')) {
+    return 'La contraseña no cumple los requisitos configurados.';
+  }
+  if (detail.includes('invalid login credentials') || detail.includes('invalid_credentials')) {
+    return 'Credenciales incorrectas. Verifica tu correo y contraseña.';
+  }
+  if (detail.includes('email not confirmed')) {
+    return 'Confirma el correo de la cuenta antes de iniciar sesión.';
+  }
+  return fallback;
 }
 
 function getTokenFromRequest(req) {
@@ -70,10 +93,15 @@ function getTokenFromRequest(req) {
   return authHeader.slice('Bearer '.length).trim();
 }
 
-function requireAuth(req, res) {
+async function requireAuth(req, res) {
   const token = getTokenFromRequest(req);
   if (!token) {
     sendJson(res, 401, { success: false, message: 'No autenticado' });
+    return null;
+  }
+
+  if (revokedTokens.has(token)) {
+    sendJson(res, 401, { success: false, message: 'Sesión cerrada' });
     return null;
   }
 
@@ -83,12 +111,24 @@ function requireAuth(req, res) {
     return null;
   }
 
-  if (checked.payload.isActive === false) {
+  const profile = await getProfileById(checked.payload.sub);
+  if (!profile) {
+    sendJson(res, 401, { success: false, message: 'Sesión no válida' });
+    return null;
+  }
+
+  if (profile.is_active === false) {
     sendJson(res, 403, { success: false, message: 'Cuenta bloqueada' });
     return null;
   }
 
-  return checked.payload;
+  return { ...checked.payload, role: normalizeRole(profile.role), email: profile.email || checked.payload.email };
+}
+
+async function confirmAdminPassword(authUser, password) {
+  if (authUser.role !== 'admin' || typeof password !== 'string' || !password) return false;
+  const { error } = await supabaseAuth.auth.signInWithPassword({ email: authUser.email, password });
+  return !error;
 }
 
 async function getProfileById(userId) {
@@ -164,24 +204,29 @@ async function handleRegister(req, res) {
     return;
   }
 
-  const { data, error } = await supabase.auth.signUp({
+  const { data, error } = await supabaseAuth.auth.signUp({
     email,
     password,
     options: { data: { full_name: name } }
   });
 
   if (error) {
-    sendJson(res, 400, { success: false, message: error.message });
+    console.warn(`Registro Supabase rechazado (${error.code || error.status || 'sin código'}).`);
+    sendJson(res, 400, {
+      success: false,
+      message: spanishAuthError(error, 'No se pudo crear la cuenta. Revisa los datos e inténtalo de nuevo.')
+    });
     return;
   }
 
   const userId = data.user?.id;
   if (userId) {
     const { first_name, last_name } = splitName(name);
-    await supabase.from('profiles').upsert(
+    const { error: profileError } = await supabase.from('profiles').upsert(
       {
         id: userId,
         email,
+        full_name: name,
         first_name,
         last_name,
         role: 'user',
@@ -189,6 +234,19 @@ async function handleRegister(req, res) {
       },
       { onConflict: 'id' }
     );
+    if (profileError) {
+      if (config.supabaseServiceRoleKey) {
+        await supabase.auth.admin.deleteUser(userId);
+      }
+      console.error('No se pudo guardar el perfil del nuevo usuario:', profileError.message);
+      sendJson(res, 500, {
+        success: false,
+        message: config.supabaseServiceRoleKey
+          ? 'No se pudo guardar el perfil del usuario. Revisa la tabla profiles y los registros del backend.'
+          : 'Falta configurar SUPABASE_SERVICE_ROLE_KEY en Backend/.env para guardar el perfil. Reinicia el backend después de agregarla.'
+      });
+      return;
+    }
   }
 
   sendJson(res, 201, {
@@ -209,9 +267,9 @@ async function handleLogin(req, res) {
     return;
   }
 
-  const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+  const { data, error } = await supabaseAuth.auth.signInWithPassword({ email, password });
   if (error || !data.user) {
-    sendJson(res, 401, { success: false, message: error?.message || 'Credenciales invalidas' });
+    sendJson(res, 401, { success: false, message: 'Credenciales incorrectas. Verifica tu correo y contraseña.' });
     return;
   }
 
@@ -266,15 +324,35 @@ async function handleGetMe(req, res, authUser) {
 
 async function handleChangePassword(req, res, authUser) {
   const body = await readJsonBody(req);
+  const currentPassword = String(body.currentPassword || '');
   const newPassword = String(body.newPassword || '');
-  if (newPassword.length < 6) {
-    sendJson(res, 400, { success: false, message: 'Contrasena demasiado corta' });
+  if (!currentPassword || newPassword.length < 8) {
+    sendJson(res, 400, { success: false, message: 'Ingresa tu contraseña actual y una nueva de al menos 8 caracteres' });
     return;
   }
 
-  const { error } = await supabase.auth.admin.updateUserById(authUser.sub, { password: newPassword });
+  const { data: sessionData, error: signInError } = await supabaseAuth.auth.signInWithPassword({
+    email: authUser.email,
+    password: currentPassword
+  });
+  if (signInError || !sessionData.session) {
+    sendJson(res, 401, { success: false, message: 'La contraseña actual no es correcta' });
+    return;
+  }
+
+  const userClient = createClient(config.supabaseUrl, config.supabaseAnonKey);
+  const { error: sessionError } = await userClient.auth.setSession({
+    access_token: sessionData.session.access_token,
+    refresh_token: sessionData.session.refresh_token
+  });
+  const { error } = sessionError
+    ? { error: sessionError }
+    : await userClient.auth.updateUser({ password: newPassword });
   if (error) {
-    sendJson(res, 400, { success: false, message: error.message });
+    sendJson(res, 400, {
+      success: false,
+      message: spanishAuthError(error, 'No se pudo actualizar la contraseña. Revisa la contraseña actual y los requisitos.')
+    });
     return;
   }
 
@@ -314,6 +392,10 @@ async function handleSetUserRole(req, res, authUser, userId) {
   }
 
   const body = await readJsonBody(req);
+  if (!(await confirmAdminPassword(authUser, body.adminPassword))) {
+    sendJson(res, 401, { success: false, message: 'Confirma tu contraseña de administrador' });
+    return;
+  }
   const role = normalizeRole(body.role);
 
   const { error } = await supabase.from('profiles').update({ role }).eq('id', userId);
@@ -332,12 +414,67 @@ async function handleSetUserBlocked(req, res, authUser, userId) {
   }
 
   const body = await readJsonBody(req);
+  if (!(await confirmAdminPassword(authUser, body.adminPassword))) {
+    sendJson(res, 401, { success: false, message: 'Confirma tu contraseña de administrador' });
+    return;
+  }
   const blocked = Boolean(body.blocked);
   const { error } = await supabase.from('profiles').update({ is_active: !blocked }).eq('id', userId);
 
   if (error) {
     sendJson(res, 500, { success: false, message: 'No se pudo actualizar estado' });
     return;
+  }
+
+  sendJson(res, 200, { success: true });
+}
+
+async function handleAdminUpdateUserCredentials(req, res, authUser, userId) {
+  if (authUser.role !== 'admin') {
+    sendJson(res, 403, { success: false, message: 'Sin permisos' });
+    return;
+  }
+
+  const body = await readJsonBody(req);
+  if (!(await confirmAdminPassword(authUser, body.adminPassword))) {
+    sendJson(res, 401, { success: false, message: 'Confirma tu contraseña de administrador' });
+    return;
+  }
+
+  if (!config.supabaseServiceRoleKey) {
+    sendJson(res, 503, { success: false, message: 'La administración de cuentas no está configurada' });
+    return;
+  }
+
+  const name = String(body.name || '').trim();
+  const newPassword = String(body.newPassword || '');
+  if (!name && !newPassword) {
+    sendJson(res, 400, { success: false, message: 'Ingresa un nombre o una nueva contraseña' });
+    return;
+  }
+  if (newPassword && newPassword.length < 8) {
+    sendJson(res, 400, { success: false, message: 'La nueva contraseña debe tener al menos 8 caracteres' });
+    return;
+  }
+
+  if (name) {
+    const { first_name, last_name } = splitName(name);
+    const { error } = await supabase
+      .from('profiles')
+      .update({ full_name: name, first_name, last_name })
+      .eq('id', userId);
+    if (error) {
+      sendJson(res, 500, { success: false, message: 'No se pudo actualizar el nombre del usuario' });
+      return;
+    }
+  }
+
+  if (newPassword) {
+    const { error } = await supabase.auth.admin.updateUserById(userId, { password: newPassword });
+    if (error) {
+      sendJson(res, 400, { success: false, message: 'No se pudo actualizar la contraseña del usuario' });
+      return;
+    }
   }
 
   sendJson(res, 200, { success: true });
@@ -555,27 +692,49 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === 'POST' && path === '/api/auth/forgot-password') {
+      const body = await readJsonBody(req);
+      const email = String(body.email || '').trim().toLowerCase();
+      if (!email) {
+        sendJson(res, 400, { success: false, message: 'Email requerido' });
+        return;
+      }
+      const { error } = await supabaseAuth.auth.resetPasswordForEmail(email, {
+        redirectTo: `${config.corsOrigin}/reset-password`
+      });
+      if (error) {
+        sendJson(res, 400, { success: false, message: 'No se pudo enviar el correo de recuperación. Revisa la configuración de correo e inténtalo más tarde.' });
+        return;
+      }
+      sendJson(res, 200, { success: true, message: 'Si la cuenta existe, recibirás instrucciones para cambiar la contraseña.' });
+      return;
+    }
+
     if (req.method === 'POST' && path === '/api/auth/logout') {
+      const token = getTokenFromRequest(req);
+      const authUser = await requireAuth(req, res);
+      if (!authUser) return;
+      if (token) revokedTokens.add(token);
       sendJson(res, 200, { success: true });
       return;
     }
 
     if (req.method === 'GET' && path === '/api/auth/me') {
-      const authUser = requireAuth(req, res);
+      const authUser = await requireAuth(req, res);
       if (!authUser) return;
       await handleGetMe(req, res, authUser);
       return;
     }
 
     if (req.method === 'POST' && path === '/api/auth/change-password') {
-      const authUser = requireAuth(req, res);
+      const authUser = await requireAuth(req, res);
       if (!authUser) return;
       await handleChangePassword(req, res, authUser);
       return;
     }
 
     if (req.method === 'GET' && path === '/api/users') {
-      const authUser = requireAuth(req, res);
+      const authUser = await requireAuth(req, res);
       if (!authUser) return;
       await handleGetUsers(req, res, authUser);
       return;
@@ -583,7 +742,7 @@ const server = http.createServer(async (req, res) => {
 
     const roleMatch = path.match(/^\/api\/users\/([^/]+)\/role$/);
     if (req.method === 'PATCH' && roleMatch) {
-      const authUser = requireAuth(req, res);
+      const authUser = await requireAuth(req, res);
       if (!authUser) return;
       await handleSetUserRole(req, res, authUser, roleMatch[1]);
       return;
@@ -591,9 +750,17 @@ const server = http.createServer(async (req, res) => {
 
     const blockedMatch = path.match(/^\/api\/users\/([^/]+)\/blocked$/);
     if (req.method === 'PATCH' && blockedMatch) {
-      const authUser = requireAuth(req, res);
+      const authUser = await requireAuth(req, res);
       if (!authUser) return;
       await handleSetUserBlocked(req, res, authUser, blockedMatch[1]);
+      return;
+    }
+
+    const credentialsMatch = path.match(/^\/api\/users\/([^/]+)\/credentials$/);
+    if (req.method === 'PATCH' && credentialsMatch) {
+      const authUser = await requireAuth(req, res);
+      if (!authUser) return;
+      await handleAdminUpdateUserCredentials(req, res, authUser, credentialsMatch[1]);
       return;
     }
 
@@ -609,21 +776,21 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && path === '/api/products') {
-      const authUser = requireAuth(req, res);
+      const authUser = await requireAuth(req, res);
       if (!authUser) return;
       await handleCreateProduct(req, res, authUser);
       return;
     }
 
     if (req.method === 'PUT' && productIdMatch) {
-      const authUser = requireAuth(req, res);
+      const authUser = await requireAuth(req, res);
       if (!authUser) return;
       await handleUpdateProduct(req, res, authUser, productIdMatch[1]);
       return;
     }
 
     if (req.method === 'DELETE' && productIdMatch) {
-      const authUser = requireAuth(req, res);
+      const authUser = await requireAuth(req, res);
       if (!authUser) return;
       await handleDeleteProduct(req, res, authUser, productIdMatch[1]);
       return;
@@ -640,4 +807,7 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(config.port, () => {
   console.log(`API backend escuchando en http://localhost:${config.port}`);
+  if (!config.supabaseServiceRoleKey) {
+    console.warn('Falta SUPABASE_SERVICE_ROLE_KEY en Backend/.env; las operaciones sobre perfiles protegidos por RLS fallarán.');
+  }
 });

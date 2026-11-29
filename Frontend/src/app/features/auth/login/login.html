@@ -1,5 +1,5 @@
 <div class="auth-layout">
-  <app-loading-screen [visible]="loading" [fullScreen]="true" message="Iniciando sesion..." />
+  <app-loading-screen [visible]="loading" [fullScreen]="true" message="Iniciando sesión..." />
 
   <section class="auth-visual"></section>
 
@@ -10,10 +10,10 @@
       <div class="brand">
         <img src="assets/branding/logo-main.jpg" alt="Techno Red" />
       </div>
-      <h1>Inicio de sesion</h1>
+      <h1>Inicio de sesión</h1>
 
       <form (ngSubmit)="onSubmit()">
-        <label>Correo electronico</label>
+        <label>Correo electrónico</label>
         <input
           type="email"
           class="form-control"
@@ -23,14 +23,14 @@
           required
         >
 
-        <label>Contrasena</label>
+        <label>Contraseña</label>
         <div class="password-wrap">
           <input
             [type]="showPassword ? 'text' : 'password'"
             class="form-control"
             [(ngModel)]="password"
             name="password"
-            placeholder="Ingresa tu contrasena"
+            placeholder="Ingresa tu contraseña"
             required
           >
           <button type="button" class="eye-btn" (click)="togglePassword($event)">
@@ -38,7 +38,11 @@
           </button>
         </div>
 
-        <div *ngIf="errorMessage" class="alert alert-danger mt-2 mb-2">
+        <div *ngIf="successMessage" class="alert alert-success mt-2 mb-2" role="status" aria-live="polite">
+          {{ successMessage }}
+        </div>
+
+        <div *ngIf="errorMessage" class="alert alert-danger mt-2 mb-2" role="alert">
           {{ errorMessage }}
         </div>
 
@@ -47,7 +51,7 @@
         </button>
       </form>
 
-      <a routerLink="/forgot-password" class="help-link">Olvide la contrasena</a>
+      <a routerLink="/forgot-password" class="help-link">Olvidé la contraseña</a>
       <a routerLink="/register" class="help-link"><i class="bi bi-person-plus"></i> Registrarse</a>
     </div>
   </section>

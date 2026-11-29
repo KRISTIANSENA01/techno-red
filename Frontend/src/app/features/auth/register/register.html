@@ -8,21 +8,21 @@
     <form (ngSubmit)="onSubmit()">
       <h2>Datos personales</h2>
 
-      <label>Correo electronico</label>
+      <label>Correo electrónico</label>
       <input type="email" class="form-control" [(ngModel)]="email" name="email" required>
 
       <div class="grid-2">
         <div>
-          <label>Tipo documento</label>
+          <label>Tipo de documento</label>
           <select class="form-select" [(ngModel)]="docType" name="docType" required>
-            <option value="">Selecciona una opcion</option>
-            <option value="cc">Cedula</option>
-            <option value="ce">Cedula extranjeria</option>
-            <option value="ti">Tarjeta identidad</option>
+            <option value="">Selecciona una opción</option>
+            <option value="cc">Cédula</option>
+            <option value="ce">Cédula de extranjería</option>
+            <option value="ti">Tarjeta de identidad</option>
           </select>
         </div>
         <div>
-          <label>Numero de documento</label>
+          <label>Número de documento</label>
           <input class="form-control" [(ngModel)]="docNumber" name="docNumber" required>
         </div>
       </div>
@@ -43,16 +43,16 @@
 
       <div class="grid-2">
         <div>
-          <label>Contrasena</label>
+          <label>Contraseña</label>
           <input type="password" class="form-control" [(ngModel)]="password" name="password" required>
         </div>
         <div>
-          <label>Confirmar contrasena</label>
+          <label>Confirmar contraseña</label>
           <input type="password" class="form-control" [(ngModel)]="confirmPassword" name="confirmPassword" required>
         </div>
       </div>
 
-      <h2>Direccion</h2>
+      <h2>Dirección</h2>
 
       <div class="grid-2">
         <div>
@@ -72,11 +72,13 @@
       <input class="form-control" [(ngModel)]="address" name="address">
 
       <div *ngIf="errorMessage" class="alert alert-danger mt-3 mb-2">{{ errorMessage }}</div>
-      <div *ngIf="successMessage" class="alert alert-success mt-3 mb-2">{{ successMessage }}</div>
+      <div *ngIf="successMessage" class="alert alert-success mt-3 mb-2" role="status" aria-live="polite">
+        <strong>Registro exitoso.</strong> {{ successMessage }}
+      </div>
 
       <div class="actions">
-        <a routerLink="/login" class="btn btn-cancel">Cancelar</a>
-        <button type="submit" class="btn btn-submit" [disabled]="loading">
+        <a routerLink="/login" class="btn btn-cancel">{{ successMessage ? 'Iniciar sesión' : 'Cancelar' }}</a>
+        <button type="submit" class="btn btn-submit" [disabled]="loading || !!successMessage">
           {{ loading ? 'Registrando...' : 'Continuar' }}
         </button>
       </div>

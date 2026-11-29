@@ -138,7 +138,7 @@ export class Account implements OnInit {
     }
 
     this.changingPassword = true;
-    const result = await this.authService.changePassword(this.newPassword);
+    const result = await this.authService.changePassword(this.currentPassword, this.newPassword);
     this.changingPassword = false;
 
     if (!result.success) {

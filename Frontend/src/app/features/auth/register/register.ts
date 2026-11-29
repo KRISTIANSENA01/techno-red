@@ -46,7 +46,7 @@ export class Register {
       }
 
       if (this.password !== this.confirmPassword) {
-        this.errorMessage = 'Las contrasenas no coinciden';
+        this.errorMessage = 'Las contraseñas no coinciden.';
         return;
       }
 
@@ -65,16 +65,26 @@ export class Register {
       ]);
 
       if (result.success) {
-        this.successMessage = result.message ?? 'Usuario registrado correctamente';
-        setTimeout(() => this.router.navigate(['/login']), 1200);
+        const requiresConfirmation = result.message?.toLowerCase().includes('revisa tu correo');
+        this.successMessage = requiresConfirmation
+          ? '¡Felicidades! Tu cuenta se creó correctamente. Revisa tu correo para confirmar el registro.'
+          : '¡Felicidades! Ya formas parte de la familia Techno Red.';
+        setTimeout(() => {
+          try {
+            sessionStorage.setItem('registrationSuccess', 'true');
+          } catch {}
+          this.successMessage = '';
+          void this.router.navigate(['/login']);
+        }, 3000);
         return;
       }
 
       this.errorMessage = result.message ?? 'Error al registrar usuario';
     } catch {
-      this.errorMessage = 'Ocurrió un error inesperado registrando el usuario';
+      this.errorMessage = 'Ocurrió un error inesperado al registrar el usuario.';
     } finally {
       this.loading = false;
     }
   }
+
 }

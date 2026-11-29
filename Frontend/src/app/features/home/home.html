@@ -1,3 +1,13 @@
+<div class="container mt-3" *ngIf="homeMessage">
+  <div
+    class="alert"
+    [ngClass]="homeMessageType === 'error' ? 'alert-warning' : 'alert-success'"
+    role="status"
+    aria-live="polite">
+    {{ homeMessage }}
+  </div>
+</div>
+
 <section class="home-hero">
   <div class="container">
     <div class="hero-carousel">
@@ -40,14 +50,6 @@
 
 <section class="products-section container">
   <h3>Productos recomendados</h3>
-  <p
-    class="text-center"
-    [class.text-danger]="homeMessageType === 'error'"
-    [class.text-success]="homeMessageType === 'success'"
-    *ngIf="homeMessage"
-  >
-    {{ homeMessage }}
-  </p>
   <app-loading-screen [visible]="addingToCart" [fullScreen]="true" message="Agregando producto al carrito..." />
 
   <app-loading-screen

@@ -2,7 +2,7 @@ const path = require('path');
 const fs = require('fs');
 
 function loadEnvFromFile() {
-  const envPath = path.join(process.cwd(), '.env');
+  const envPath = path.join(__dirname, '.env');
   if (!fs.existsSync(envPath)) {
     return;
   }
@@ -35,6 +35,7 @@ const config = {
   supabaseUrl: process.env.SUPABASE_URL || 'https://uzamffsbckljxoytcbtz.supabase.co',
   supabaseAnonKey:
     process.env.SUPABASE_ANON_KEY || 'sb_publishable_LI5I9H6eULDyYJ0N8PHA-Q_56oY51uC',
+  supabaseServiceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY || '',
   corsOrigin: process.env.CORS_ORIGIN || 'http://localhost:4200'
 };
 

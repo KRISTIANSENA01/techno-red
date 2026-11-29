@@ -1,6 +1,6 @@
 import { Injectable } from '@angular/core';
 import { HttpClient, HttpHeaders } from '@angular/common/http';
-import { firstValueFrom } from 'rxjs';
+import { firstValueFrom, timeout } from 'rxjs';
 import { environment } from '../../../environments/environment';
 
 export type UserRole = 'admin' | 'support' | 'user';
@@ -9,13 +9,12 @@ export interface AuthUser {
   id: string;
   name: string;
   email: string;
-  password: string;
   role: UserRole;
   isActive: boolean;
   token?: string;
 }
 
-export type PublicUser = Omit<AuthUser, 'password' | 'token'>;
+export type PublicUser = Omit<AuthUser, 'token'>;
 
 @Injectable({
   providedIn: 'root'
@@ -26,7 +25,9 @@ export class AuthService {
   private apiBase = `${environment.apiUrl}/auth`;
   private usersApiBase = `${environment.apiUrl}/users`;
 
-  constructor(private http: HttpClient) {}
+  constructor(private http: HttpClient) {
+    this.removeStoredPasswords();
+  }
 
   async register(user: { name: string; email: string; password: string }) {
     try {
@@ -42,14 +43,13 @@ export class AuthService {
         id: `local-${Date.now()}`,
         name: user.name,
         email: user.email,
-        password: user.password,
         role: 'user',
         isActive: true
       });
 
       return { success: true, message: result.message || 'Usuario registrado correctamente' };
     } catch (error: any) {
-      return { success: false, message: error?.error?.message || 'Error en registro' };
+      return { success: false, message: this.authErrorMessage(error, 'No se pudo completar el registro. Revisa los datos e inténtalo de nuevo.') };
     }
   }
 
@@ -60,8 +60,8 @@ export class AuthService {
           success: boolean;
           message?: string;
           token?: string;
-          user?: Omit<AuthUser, 'password' | 'token'>;
-        }>(`${this.apiBase}/login`, { email, password })
+          user?: Omit<AuthUser, 'token'>;
+        }>(`${this.apiBase}/login`, { email, password }).pipe(timeout({ first: 8000 }))
       );
 
       if (!result.success || !result.user || !result.token) {
@@ -70,7 +70,6 @@ export class AuthService {
 
       const current: AuthUser = {
         ...result.user,
-        password,
         token: result.token
       };
 
@@ -78,7 +77,7 @@ export class AuthService {
       localStorage.setItem(this.currentUserKey, JSON.stringify(current));
       return { success: true };
     } catch (error: any) {
-      return { success: false, message: error?.error?.message || 'No se pudo iniciar sesion' };
+      return { success: false, message: this.authErrorMessage(error, 'No se pudo iniciar sesión. Verifica tus datos e inténtalo de nuevo.') };
     }
   }
 
@@ -94,12 +93,12 @@ export class AuthService {
     localStorage.removeItem(this.currentUserKey);
   }
 
-  async changePassword(newPassword: string) {
+  async changePassword(currentPassword: string, newPassword: string) {
     try {
       const result = await firstValueFrom(
         this.http.post<{ success: boolean; message?: string }>(
           `${this.apiBase}/change-password`,
-          { newPassword },
+          { currentPassword, newPassword },
           { headers: this.authHeaders() }
         )
       );
@@ -108,16 +107,10 @@ export class AuthService {
         return { success: false, message: result.message || 'No se pudo cambiar la contrasena' };
       }
 
-      const current = this.getCurrentUser();
-      if (current) {
-        const updated: AuthUser = { ...current, password: newPassword };
-        localStorage.setItem(this.currentUserKey, JSON.stringify(updated));
-        this.upsertLocalUser(updated);
-      }
-
+      await this.logout();
       return { success: true };
     } catch (error: any) {
-      return { success: false, message: error?.error?.message || 'No se pudo cambiar la contrasena' };
+      return { success: false, message: this.authErrorMessage(error, 'No se pudo cambiar la contraseña. Revisa la contraseña actual y los requisitos.') };
     }
   }
 
@@ -126,14 +119,54 @@ export class AuthService {
   }
 
   forgotPassword(email: string) {
-    const users = this.getUsersWithPasswordLocal();
-    const user = users.find((u) => u.email === email);
+    return firstValueFrom(this.http.post<{ success: boolean; message?: string }>(
+      `${this.apiBase}/forgot-password`, { email }
+    )).then((result) => ({ success: result.success, message: result.message || 'Si la cuenta existe, recibirás instrucciones para cambiar la contraseña.' }))
+      .catch((error: any) => ({ success: false, message: this.authErrorMessage(error, 'No se pudo solicitar el cambio de contraseña. Inténtalo de nuevo.') }));
+  }
 
-    if (user?.password) {
-      return { success: true, message: 'Tu contrasena es: ' + user.password };
+  private authErrorMessage(error: any, fallback: string): string {
+    const raw = String(error?.error?.message || error?.message || '').toLowerCase();
+    if (error?.name === 'TimeoutError') {
+      return 'El inicio de sesión tardó demasiado. Revisa que el backend esté activo e inténtalo de nuevo.';
     }
+    if (error?.status === 0) {
+      return 'No se pudo conectar con el servidor. Verifica que el backend esté activo en el puerto 3000.';
+    }
+    if (error?.status === 401) {
+      return 'Correo o contraseña incorrectos. Si acabas de registrarte, confirma tu correo antes de iniciar sesión.';
+    }
+    if (raw.includes('user_already_exists') || raw.includes('user already registered') || raw.includes('email_exists')) {
+      return 'No se pudo completar el registro para ese correo. Verifica Authentication → Users en Supabase o consulta los registros de Auth.';
+    }
+    if (raw.includes('error sending confirmation email') || raw.includes('email_address_not_authorized') || raw.includes('over_email_send_rate_limit')) {
+      return 'No se pudo enviar el correo de confirmación. Revisa la configuración de correo de Supabase e inténtalo de nuevo.';
+    }
+    if (raw.includes('invalid login credentials') || raw.includes('invalid_credentials')) {
+      return 'Correo o contraseña incorrectos.';
+    }
+    if (raw.includes('email not confirmed')) {
+      return 'Confirma tu correo antes de iniciar sesión.';
+    }
+    if (raw.includes('weak_password') || raw.includes('password should') || raw.includes('password is too')) {
+      return 'La contraseña no cumple los requisitos configurados.';
+    }
+    // Los errores del proveedor se muestran con mensajes claros en español.
+    return fallback;
+  }
 
-    return { success: false, message: 'Email no encontrado' };
+  private removeStoredPasswords() {
+    for (const key of [this.currentUserKey, this.usersKey]) {
+      try {
+        const stored = JSON.parse(localStorage.getItem(key) || (key === this.usersKey ? '[]' : 'null'));
+        if (Array.isArray(stored)) {
+          localStorage.setItem(key, JSON.stringify(stored.map(({ password: _password, ...user }) => user)));
+        } else if (stored && typeof stored === 'object' && 'password' in stored) {
+          const { password: _password, ...user } = stored;
+          localStorage.setItem(key, JSON.stringify(user));
+        }
+      } catch { /* Ignore malformed legacy browser data. */ }
+    }
   }
 
   getCurrentUser(): AuthUser | null {
@@ -176,21 +209,19 @@ export class AuthService {
       );
 
       if (!result.success || !result.users) {
-        return this.getUsersWithPasswordLocal().map(({ password, token, ...safe }) => safe);
+        return this.getUsersWithPasswordLocal().map(({ token, ...safe }) => safe);
       }
 
       for (const user of result.users) {
-        const local = this.getUsersWithPasswordLocal().find((u) => u.id === user.id);
         this.upsertLocalUser({
           ...user,
-          password: local?.password || '',
-          token: local?.token
+          token: this.getCurrentUser()?.id === user.id ? this.getCurrentUser()?.token : undefined
         });
       }
 
       return result.users;
     } catch {
-      return this.getUsersWithPasswordLocal().map(({ password, token, ...safe }) => safe);
+      return this.getUsersWithPasswordLocal().map(({ token, ...safe }) => safe);
     }
   }
 
@@ -265,30 +296,40 @@ export class AuthService {
 
   async adminUpdateUserCredentials(
     userId: string,
-    payload: { name?: string; newPassword?: string },
+    changes: { name?: string; newPassword?: string },
     adminPassword?: string
   ) {
     if (!this.validateAdminPassword(adminPassword)) {
-      return { success: false, message: 'Debes confirmar tu contrasena de admin' };
+      return { success: false, message: 'Debes confirmar la contraseña de administrador.' };
     }
 
-    const users = this.getUsersWithPasswordLocal();
-    const index = users.findIndex((u) => u.id === userId);
-    if (index < 0) {
-      return { success: false, message: 'Usuario no encontrado' };
-    }
+    try {
+      const result = await firstValueFrom(
+        this.http.patch<{ success: boolean; message?: string }>(
+          `${this.usersApiBase}/${userId}/credentials`,
+          { ...changes, adminPassword },
+          { headers: this.authHeaders() }
+        )
+      );
 
-    if (payload.name && payload.name.trim()) {
-      users[index].name = payload.name.trim();
-    }
+      if (!result.success) {
+        return { success: false, message: result.message || 'No se pudieron actualizar los datos del usuario.' };
+      }
 
-    if (payload.newPassword && payload.newPassword.trim()) {
-      users[index].password = payload.newPassword.trim();
+      const users = this.getUsersWithPasswordLocal();
+      const index = users.findIndex((user) => user.id === userId);
+      if (index >= 0 && changes.name?.trim()) {
+        users[index].name = changes.name.trim();
+        this.saveUsersLocal(users);
+        this.syncCurrentUser(users[index]);
+      }
+      return { success: true };
+    } catch (error: any) {
+      return {
+        success: false,
+        message: this.authErrorMessage(error, 'No se pudieron actualizar los datos del usuario.')
+      };
     }
-
-    this.saveUsersLocal(users);
-    this.syncCurrentUser(users[index]);
-    return { success: true };
   }
 
   async refreshCurrentUserFromProfile() {
@@ -315,8 +356,10 @@ export class AuthService {
 
       this.upsertLocalUser(updated);
       localStorage.setItem(this.currentUserKey, JSON.stringify(updated));
-    } catch {
-      // no-op
+    } catch (error: any) {
+      if (error?.status === 401 || error?.status === 403) {
+        localStorage.removeItem(this.currentUserKey);
+      }
     }
   }
 
@@ -334,7 +377,10 @@ export class AuthService {
 
   private getUsersWithPasswordLocal(): AuthUser[] {
     const users = JSON.parse(localStorage.getItem(this.usersKey) || '[]') as any[];
-    const normalized = users.map((u) => this.normalizeUser(u));
+    const normalized = users.map((u) => {
+      const { password: _discardedPassword, ...safeUser } = u || {};
+      return this.normalizeUser(safeUser);
+    });
     this.saveUsersLocal(normalized);
     return normalized;
   }
@@ -361,7 +407,6 @@ export class AuthService {
       id: user?.id ?? '',
       name: user?.name ?? '',
       email: user?.email ?? '',
-      password: user?.password ?? '',
       role: this.normalizeRole(user?.role),
       isActive: user?.isActive !== false,
       token: user?.token
@@ -388,7 +433,8 @@ export class AuthService {
       return true;
     }
 
-    return !!adminPassword && adminPassword === current.password;
+    // The API validates the password with Supabase; never cache passwords in the browser.
+    return !!adminPassword;
   }
 
   confirmAdminPassword(adminPassword?: string) {
